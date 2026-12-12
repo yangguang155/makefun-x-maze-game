@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pearl Reef Dive — a coral maze</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#042f3e;font-family:system-ui,Segoe UI,Roboto,Arial,sans-serif;color:#eafffb;overflow:hidden}
+#wrap{display:flex;flex-direction:column;height:100vh;background:radial-gradient(1000px 600px at 50% -10%,#0e7c96,#042f3e 70%)}
+header{display:flex;gap:10px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+h1{font-size:22px;margin:0;letter-spacing:.5px}h1 span{color:#ffd166}
+.pill{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:6px 12px;font-weight:700;font-size:14px}
+.pill b{color:#ffe9a8}button{background:#ff7a66;border:0;color:white;font-weight:800;padding:8px 14px;border-radius:999px;cursor:pointer}
+button.alt{background:#0ea5b7}button:hover{filter:brightness(1.1)}
+#main{flex:1;display:flex;gap:12px;padding:0 14px 14px;min-height:0}
+#stage{flex:1;position:relative;border-radius:18px;overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.45);background:#075a73}
+canvas#game{width:100%;height:100%;display:block}
+#side{width:230px;display:flex;flex-direction:column;gap:10px}
+.card{background:rgba(3,40,54,.72);border:1px solid rgba(255,255,255,.18);border-radius:16px;padding:12px}
+.card h3{margin:0 0 8px;font-size:13px;letter-spacing:1.5px;text-transform:uppercase;color:#9be7ff}
+canvas#map{width:100%;aspect-ratio:4/3;display:block;border-radius:10px;background:#03222e}
+.bar{height:12px;background:rgba(255,255,255,.15);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#37e6c8,#b8ffdf);transition:width .2s}
+.small{font-size:13px;line-height:1.55;color:#c9f4ef}.kbd{background:#fff;color:#064e63;border-radius:5px;padding:1px 6px;font-weight:800;font-size:12px}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(2,32,44,.55);backdrop-filter:blur(2px)}
+.panel{text-align:center;max-width:560px;padding:28px 34px;background:rgba(3,48,64,.88);border:1px solid rgba(255,255,255,.25);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.panel h2{font-size:42px;margin:0 0 8px}.panel p{line-height:1.6;color:#d6fffa}
+.diff{display:flex;gap:8px;justify-content:center;margin:14px 0}.diff button[aria-pressed=true]{outline:3px solid #ffd166}
+@media(max-width:820px){#side{display:none}}
+</style></head><body>
+<div id="wrap">
+<header>
+<h1>🪸 Pearl Reef <span>Dive</span></h1>
+<div class="pill">Level <b id="hudLevel">1</b></div>
+<div class="pill">⏱ <b id="hudTime">0:00</b></div>
+<div class="pill">🫧 Oxygen <b id="hudO2">90s</b></div>
+<div class="pill">● Pearls <b id="hudPearls">0/0</b></div>
+<div class="pill">👣 Steps <b id="hudSteps">0</b></div>
+<button class="alt" id="btnPause">Pause</button>
+<button class="alt" id="btnRestart">Restart</button>
+<button class="alt" id="btnSound">Sound: On</button>
+</header>
+<div id="main">
+<div id="stage"><canvas id="game" width="960" height="640"></canvas>
+<div id="overlay"><div class="panel" id="panel"></div></div></div>
+<aside id="side">
+<div class="card"><h3>Reef map · explored</h3><canvas id="map" width="400" height="300"></canvas>
+<div class="small" style="margin-top:8px">The map fills in as you swim. <span style="color:#ffd166">◆</span> surface buoy · <span style="color:#fff">●</span> pearl · <span style="color:#7df9ff">◎</span> bubble vent</div></div>
+<div class="card"><h3>Oxygen</h3><div class="bar"><i id="o2bar" style="width:100%"></i></div>
+<div class="small" style="margin-top:8px">Swim over a bubble vent to refill. Reach the glowing buoy before your air runs out — pearls are bonus, pride is priceless.</div></div>
+<div class="card"><h3>How to swim</h3><div class="small">
+<span class="kbd">W A S D</span> / <span class="kbd">← ↑ ↓ →</span> swim<br>
+<span class="kbd">Click</span> a sandy cell — auto-swim there<br>
+<span class="kbd">P</span> pause · <span class="kbd">R</span> restart · <span class="kbd">M</span> mute</div></div>
+</aside></div></div>
+<script>
+"use strict";
+// Pearl Reef Dive — original, self-contained. No network requests.
+const $=id=>document.getElementById(id);
+const cv=$("game"),ctx=cv.getContext("2d"),mapCv=$("map"),mctx=mapCv.getContext("2d");
+// Seeded RNG (mulberry32) so every level is reproducible.
+function rng(seed){let a=seed>>>0;return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const LEVELS=[
+ {name:"Shallow Reef",cols:15,rows:11,oxygen:90,pearls:5,vents:2,seed:20261212},
+ {name:"Coral Gardens",cols:19,rows:13,oxygen:110,pearls:8,vents:3,seed:77176602},
+ {name:"The Deep Maze",cols:23,rows:15,oxygen:135,pearls:11,vents:4,seed:86445919}];
+let levelIdx=0,state="title",soundOn=true,audio=null;
+let maze=null,player=null,path=[],keys={},last=0,elapsed=0,oxygen=0,steps=0,gotPearls=0,msg="",msgT=0;
+// Maze: recursive-backtracker over a cell grid; walls stored per cell [N,E,S,W].
+function genMaze(L){
+ const R=rng(L.seed+L.cols*131),cols=L.cols,rows=L.rows,cells=[];
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)cells.push({x,y,w:[1,1,1,1],seen:false,coral:R()});
+ const at=(x,y)=>(x<0||y<0||x>=cols||y>=rows)?null:cells[y*cols+x];
+ const stack=[cells[0]];cells[0].seen=true;
+ while(stack.length){const c=stack[stack.length-1];
+  const opts=[[0,-1,0,2],[1,0,1,3],[0,1,2,0],[-1,0,3,1]].filter(d=>{const n=at(c.x+d[0],c.y+d[1]);return n&&!n.seen});
+  if(!opts.length){stack.pop();continue}
+  const d=opts[(R()*opts.length)|0],n=at(c.x+d[0],c.y+d[1]);
+  c.w[d[2]]=0;n.w[d[3]]=0;n.seen=true;stack.push(n)}
+ // Knock out a few extra walls so routes loop instead of being one long corridor.
+ for(let i=0;i<cols*rows/9;i++){const c=cells[(R()*cells.length)|0],d=(R()*4)|0;
+  const n=at(c.x+[0,1,0,-1][d],c.y+[-1,0,1,0][d]);if(n){c.w[d]=0;n.w[(d+2)%4]=0}}
+ const start={x:0,y:rows-1},exit={x:cols-1,y:0};
+ const dist=bfs(cells,cols,rows,start);
+ const far=cells.filter(c=>dist[c.y*cols+c.x]>6&&!(c.x===exit.x&&c.y===exit.y))
+   .sort((a,b)=>dist[b.y*cols+b.x]-dist[a.y*cols+a.x]);
+ const pearls=[],used=new Set([start.y*cols+start.x,exit.y*cols+exit.x]);
+ for(const c of far){if(pearls.length>=L.pearls)break;
+  if(pearls.some(p=>Math.abs(p.x-c.x)+Math.abs(p.y-c.y)<4))continue;
+  pearls.push({x:c.x,y:c.y,taken:false});used.add(c.y*cols+c.x)}
+ const vents=[];
+ for(const c of far.slice().reverse()){if(vents.length>=L.vents)break;
+  const k=c.y*cols+c.x;if(used.has(k))continue;
+  if(vents.some(p=>Math.abs(p.x-c.x)+Math.abs(p.y-c.y)<5))continue;
+  vents.push({x:c.x,y:c.y});used.add(k)}
+ return{cols,rows,cells,start,exit,pearls,vents,explored:new Set()};
+}
+function bfs(cells,cols,rows,from){
+ const dist=new Array(cols*rows).fill(-1),q=[from];dist[from.y*cols+from.x]=0;
+ while(q.length){const c=q.shift(),cell=cells[c.y*cols+c.x];
+  [[0,-1,0],[1,0,1],[0,1,2],[-1,0,3]].forEach(d=>{if(cell.w[d[2]])return;
+   const nx=c.x+d[0],ny=c.y+d[1];if(nx<0||ny<0||nx>=cols||ny>=rows)return;
+   if(dist[ny*cols+nx]>=0)return;dist[ny*cols+nx]=dist[c.y*cols+c.x]+1;q.push({x:nx,y:ny})})}
+ return dist;
+}
+function findPath(from,to){ // BFS shortest path, for click-to-move
+ const{cols,rows,cells}=maze,prev=new Map(),q=[from],seen=new Set([from.y*cols+from.x]);
+ while(q.length){const c=q.shift();if(c.x===to.x&&c.y===to.y)break;
+  const cell=cells[c.y*cols+c.x];
+  [[0,-1,0],[1,0,1],[0,1,2],[-1,0,3]].forEach(d=>{if(cell.w[d[2]])return;
+   const n={x:c.x+d[0],y:c.y+d[1]};if(n.x<0||n.y<0||n.x>=cols||n.y>=rows)return;
+   const k=n.y*cols+n.x;if(seen.has(k))return;seen.add(k);prev.set(k,c);q.push(n)})}
+ if(!seen.has(to.y*cols+to.x))return[];
+ const out=[];let c=to;while(!(c.x===from.x&&c.y===from.y)){out.unshift(c);c=prev.get(c.y*cols+c.x);if(!c)return[]}
+ return out;
+}
+function startLevel(i){
+ levelIdx=Math.max(0,Math.min(LEVELS.length-1,i));
+ const L=LEVELS[levelIdx];maze=genMaze(L);
+ player={cx:maze.start.x,cy:maze.start.y,px:maze.start.x,py:maze.start.y,tx:maze.start.x,ty:maze.start.y,face:1,moving:false};
+ path=[];elapsed=0;oxygen=L.oxygen;steps=0;gotPearls=0;msg="";state="play";
+ reveal();hideOverlay();updateHUD();beep(523,.12,"sine");setTimeout(()=>beep(784,.14,"sine"),110);
+}
+function reveal(){ // fog of war: explored cells feed the minimap
+ if(!maze||!player)return;
+ for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+  if(Math.abs(dx)+Math.abs(dy)>3)continue;
+  const x=player.cx+dx,y=player.cy+dy;
+  if(x>=0&&y>=0&&x<maze.cols&&y<maze.rows)maze.explored.add(y*maze.cols+x)}
+}
+function tryStep(dx,dy){
+ if(state!=="play"||player.moving)return false;
+ const c=maze.cells[player.cy*maze.cols+player.cx];
+ const dir=dy<0?0:dx>0?1:dy>0?2:3;
+ if(c.w[dir]){beep(140,.06,"triangle");return false}
+ player.tx=player.cx+dx;player.ty=player.cy+dy;player.moving=true;
+ if(dx)player.face=dx;return true;
+}
+function arrive(){
+ player.cx=player.tx;player.cy=player.ty;player.moving=false;steps++;reveal();
+ for(const p of maze.pearls)if(!p.taken&&p.x===player.cx&&p.y===player.cy){
+  p.taken=true;gotPearls++;flash("Pearl! "+gotPearls+"/"+maze.pearls.length);beep(1180,.16,"sine")}
+ for(const v of maze.vents)if(v.x===player.cx&&v.y===player.cy&&oxygen<LEVELS[levelIdx].oxygen-1){
+  oxygen=LEVELS[levelIdx].oxygen;flash("Bubble vent — oxygen refilled 🫧");beep(660,.2,"sine")}
+ if(player.cx===maze.exit.x&&player.cy===maze.exit.y)win();
+ updateHUD();
+}
+function flash(t){msg=t;msgT=2.2}
+function fmt(s){s=Math.max(0,Math.ceil(s));return (s/60|0)+":"+String(s%60).padStart(2,"0")}
+function updateHUD(){
+ $("hudLevel").textContent=(levelIdx+1)+" · "+LEVELS[levelIdx].name;
+ $("hudTime").textContent=fmt(elapsed);
+ $("hudO2").textContent=Math.ceil(oxygen)+"s";
+ $("hudPearls").textContent=gotPearls+"/"+(maze?maze.pearls.length:0);
+ $("hudSteps").textContent=steps;
+ $("o2bar").style.width=Math.max(0,oxygen/LEVELS[levelIdx].oxygen*100)+"%";
+ $("o2bar").style.background=oxygen<15?"linear-gradient(90deg,#ff5a5a,#ffb35a)":"";
+}
+function beep(freq,dur,type){ // tiny WebAudio blips, no audio files
+ if(!soundOn)return;
+ try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();
+  const o=audio.createOscillator(),g=audio.createGain();
+  o.type=type||"sine";o.frequency.value=freq;
+  g.gain.setValueAtTime(.12,audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+dur);
+  o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+dur)}catch(e){}
+}
+function showOverlay(html){$("panel").innerHTML=html;$("overlay").style.display="flex"}
+function hideOverlay(){$("overlay").style.display="none"}
+function titleScreen(){
+ state="title";
+ showOverlay(`<div style="font-size:52px">🤿🪸</div><h2>Pearl Reef Dive</h2>
+ <p>You are a small diver in a coral maze. Collect the pearls, refill your
+ oxygen at bubble vents, and reach the glowing <b style="color:#ffd166">surface buoy</b>
+ before your air runs out. Your reef map fills in as you explore.</p>
+ <div class="diff">${LEVELS.map((L,i)=>`<button class="alt" data-lv="${i}" aria-pressed="${i===levelIdx}">${i+1}. ${L.name}</button>`).join("")}</div>
+ <button id="btnStart" style="font-size:18px;padding:12px 30px">▶ Start dive</button>
+ <p class="small">WASD / arrows to swim · click a cell to auto-swim · P pause</p>`);
+ document.querySelectorAll("[data-lv]").forEach(b=>b.onclick=()=>{levelIdx=+b.dataset.lv;titleScreen()});
+ $("btnStart").onclick=()=>startLevel(levelIdx);
+}
+function win(){
+ state="win";beep(784,.18,"sine");setTimeout(()=>beep(1047,.25,"sine"),150);
+ const lastLv=levelIdx===LEVELS.length-1;
+ showOverlay(`<div style="font-size:52px">🏆🫧</div><h2>You surfaced!</h2>
+ <p>Level ${levelIdx+1} cleared in <b>${fmt(elapsed)}</b> · ${steps} steps ·
+ pearls <b>${gotPearls}/${maze.pearls.length}</b> · oxygen left ${Math.ceil(oxygen)}s</p>
+ <p>${gotPearls===maze.pearls.length?"Every pearl found — a perfect dive! 🌟":"Tip: pearls hide down the longest dead ends."}</p>
+ ${lastLv?`<button id="btnAgain">↺ Dive again from Level 1</button>`
+        :`<button id="btnNext">Next level ▶</button> <button class="alt" id="btnAgain">Replay</button>`}`);
+ if(!lastLv)$("btnNext").onclick=()=>startLevel(levelIdx+1);
+ $("btnAgain").onclick=()=>startLevel(lastLv?0:levelIdx);
+}
+function lose(){
+ state="lose";beep(196,.4,"triangle");
+ showOverlay(`<div style="font-size:52px">🫧</div><h2>Out of air…</h2>
+ <p>The reef keeps its pearls this time. Bubble vents (◎) refill your oxygen —
+ plan your route on the map as it fills in.</p>
+ <button id="btnRetry">↺ Try again</button>`);
+ $("btnRetry").onclick=()=>startLevel(levelIdx);
+}
+function togglePause(){
+ if(state==="play"){state="pause";showOverlay(`<h2>⏸ Paused</h2><p>Take a breath. (You have ${Math.ceil(oxygen)}s of it.)</p><button id="btnResume">▶ Resume</button>`);
+  $("btnResume").onclick=togglePause}
+ else if(state==="pause"){state="play";hideOverlay()}
+}
+addEventListener("keydown",e=>{
+ const k=e.key.toLowerCase();keys[k]=true;
+ if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(k))e.preventDefault();
+ if(k==="p"||k==="escape")togglePause();
+ if(k==="r"&&(state==="play"||state==="pause"))startLevel(levelIdx);
+ if(k==="m")toggleSound();
+ if((k==="enter"||k===" ")&&state==="title")startLevel(levelIdx);
+});
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+function toggleSound(){soundOn=!soundOn;$("btnSound").textContent="Sound: "+(soundOn?"On":"Off");if(soundOn)beep(880,.1)}
+$("btnSound").onclick=toggleSound;
+$("btnPause").onclick=togglePause;
+$("btnRestart").onclick=()=>{if(maze)startLevel(levelIdx)};
+cv.addEventListener("click",e=>{ // click-to-move via BFS pathfinding
+ if(state!=="play"||!maze)return;
+ const r=cv.getBoundingClientRect(),g=geom();
+ const x=Math.floor(((e.clientX-r.left)/r.width*cv.width-g.ox)/g.cell);
+ const y=Math.floor(((e.clientY-r.top)/r.height*cv.height-g.oy)/g.cell);
+ if(x<0||y<0||x>=maze.cols||y>=maze.rows)return;
+ path=findPath({x:player.cx,y:player.cy},{x,y});
+ if(path.length)beep(440,.05,"sine");
+});
+function geom(){
+ const cell=Math.min((cv.width-48)/maze.cols,(cv.height-48)/maze.rows);
+ return{cell,ox:(cv.width-cell*maze.cols)/2,oy:(cv.height-cell*maze.rows)/2};
+}
+const CORAL=["#ff7a66","#ff9e7d","#f45d8f","#ffb35a","#c86dd7","#ff6b6b"];
+function draw(now){
+ const W=cv.width,H=cv.height;
+ const grad=ctx.createLinearGradient(0,0,0,H);
+ grad.addColorStop(0,"#14a3c7");grad.addColorStop(.55,"#0a7d9e");grad.addColorStop(1,"#064e6e");
+ ctx.fillStyle=grad;ctx.fillRect(0,0,W,H);
+ // god rays + drifting plankton
+ ctx.save();ctx.globalAlpha=.10;ctx.fillStyle="#dffcff";
+ for(let i=0;i<5;i++){const x=((i*230+now*.008)%(W+240))-120;
+  ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x+70,0);ctx.lineTo(x+170,H);ctx.lineTo(x+40,H);ctx.fill()}
+ ctx.restore();
+ ctx.fillStyle="rgba(255,255,255,.5)";
+ for(let i=0;i<70;i++){const x=(i*137.5)%W,y=(H-((i*89+now*.02*(1+i%3))%(H+20)));
+  ctx.beginPath();ctx.arc(x,y,1+(i%3),0,7);ctx.fill()}
+ if(!maze)return;
+ const{cell,ox,oy}=geom(),t=now/1000;
+ // sandy floor (bright where explored, deep blue in the fog)
+ for(const c of maze.cells){
+  const seen=maze.explored.has(c.y*maze.cols+c.x);
+  const near=Math.abs(c.x-player.cx)+Math.abs(c.y-player.cy)<=3;
+  ctx.fillStyle=seen?(near?"#f6dfae":"#e3c98f"):"#0a4a63";
+  ctx.fillRect(ox+c.x*cell,oy+c.y*cell,cell+1,cell+1);
+  if(seen){ctx.fillStyle="rgba(180,140,80,.35)";
+   ctx.beginPath();ctx.arc(ox+(c.x+.3+c.coral*.4)*cell,oy+(c.y+.65)*cell,cell*.05,0,7);ctx.fill()}
+ }
+ // coral walls: rounded, varied colour per cell edge
+ ctx.lineCap="round";
+ for(const c of maze.cells){
+  const x=ox+c.x*cell,y=oy+c.y*cell,seen=maze.explored.has(c.y*maze.cols+c.x);
+  ctx.strokeStyle=seen?CORAL[(c.coral*CORAL.length)|0]:"#0d5b78";
+  ctx.lineWidth=Math.max(5,cell*.20);
+  const seg=(x1,y1,x2,y2)=>{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke()};
+  if(c.w[0])seg(x,y,x+cell,y); if(c.w[3])seg(x,y,x,y+cell);
+  if(c.y===maze.rows-1&&c.w[2])seg(x,y+cell,x+cell,y+cell);
+  if(c.x===maze.cols-1&&c.w[1])seg(x+cell,y,x+cell,y+cell);
+  // coral polyps on explored walls
+  if(seen&&(c.w[0]||c.w[3])){ctx.fillStyle="rgba(255,255,255,.55)";
+   ctx.beginPath();ctx.arc(x+cell*(.25+c.coral*.5),y+cell*.12,cell*.055,0,7);ctx.fill()}
+ }
+ const centre=(x,y)=>[ox+(x+.5)*cell,oy+(y+.5)*cell];
+ // bubble vents
+ for(const v of maze.vents){const[x,y]=centre(v.x,v.y);
+  ctx.strokeStyle="#7df9ff";ctx.lineWidth=3;
+  ctx.beginPath();ctx.arc(x,y,cell*.30+Math.sin(t*3+v.x)*2,0,7);ctx.stroke();
+  ctx.fillStyle="rgba(180,250,255,.85)";
+  for(let i=0;i<3;i++){ctx.beginPath();
+   ctx.arc(x+Math.sin(t*2+i*2.1)*cell*.14,y-((t*22+i*13)%(cell*.55)),3+i,0,7);ctx.fill()}}
+ // pearls in open shells
+ for(const p of maze.pearls){if(p.taken)continue;const[x,y]=centre(p.x,p.y);
+  const bob=Math.sin(t*2.4+p.x*1.7+p.y)*2;
+  ctx.fillStyle="#f2a7c3";ctx.beginPath();ctx.ellipse(x,y+cell*.16+bob,cell*.30,cell*.15,0,0,7);ctx.fill();
+  const pg=ctx.createRadialGradient(x-3,y-4+bob,1,x,y+bob,cell*.22);
+  pg.addColorStop(0,"#ffffff");pg.addColorStop(1,"#cfd8ff");
+  ctx.fillStyle=pg;ctx.beginPath();ctx.arc(x,y+bob,cell*.19,0,7);ctx.fill();
+  ctx.fillStyle="rgba(255,255,255,.9)";ctx.beginPath();ctx.arc(x-cell*.06,y-cell*.07+bob,cell*.05,0,7);ctx.fill()}
+ // exit: glowing surface buoy with light shaft
+ {const[x,y]=centre(maze.exit.x,maze.exit.y);
+  const pulse=.55+.25*Math.sin(t*3.2);
+  const glow=ctx.createRadialGradient(x,y,2,x,y,cell*1.5);
+  glow.addColorStop(0,`rgba(255,209,102,${pulse})`);glow.addColorStop(1,"rgba(255,209,102,0)");
+  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,cell*1.5,0,7);ctx.fill();
+  ctx.save();ctx.translate(x,y+Math.sin(t*2)*2);
+  ctx.fillStyle="#ffd166";ctx.beginPath();
+  ctx.moveTo(0,-cell*.42);ctx.lineTo(cell*.30,cell*.05);ctx.lineTo(cell*.16,cell*.34);
+  ctx.lineTo(-cell*.16,cell*.34);ctx.lineTo(-cell*.30,cell*.05);ctx.closePath();ctx.fill();
+  ctx.fillStyle="#e63946";ctx.fillRect(-cell*.30,-cell*.02,cell*.60,cell*.13);
+  ctx.fillStyle="#fff3c4";ctx.beginPath();ctx.arc(0,-cell*.30,cell*.10,0,7);ctx.fill();
+  ctx.restore();
+  ctx.fillStyle="#073b4d";ctx.font=`800 ${Math.max(11,cell*.30)}px system-ui`;
+  ctx.textAlign="center";ctx.fillText("EXIT",x,y+cell*.62)}
+ // click-path preview dots
+ ctx.fillStyle="rgba(255,255,255,.75)";
+ for(const s of path){const[x,y]=centre(s.x,s.y);ctx.beginPath();ctx.arc(x,y,3,0,7);ctx.fill()}
+ drawDiver(cell,ox,oy,t);
+ if(msg&&msgT>0){ctx.font="800 24px system-ui";ctx.textAlign="center";
+  ctx.fillStyle="rgba(3,48,64,.75)";const w=ctx.measureText(msg).width+36;
+  ctx.beginPath();ctx.roundRect(W/2-w/2,18,w,40,20);ctx.fill();
+  ctx.fillStyle="#ffe9a8";ctx.fillText(msg,W/2,46)}
+ drawMap();
+}
+function drawDiver(cell,ox,oy,t){
+ const x=ox+(player.px+.5)*cell,y=oy+(player.py+.5)*cell+Math.sin(t*3)*2,s=cell/44;
+ ctx.save();ctx.translate(x,y);ctx.scale(player.face*s,s);
+ // bubbles from regulator
+ ctx.fillStyle="rgba(220,255,255,.8)";
+ for(let i=0;i<3;i++){ctx.beginPath();ctx.arc(14+Math.sin(t*4+i)*3,-12-((t*26+i*11)%30),2.5+i,0,7);ctx.fill()}
+ // fins, legs, body (wetsuit), tank, head + mask
+ ctx.fillStyle="#ffd166";
+ ctx.beginPath();ctx.ellipse(-24,10+Math.sin(t*9)*4,11,4.5,-.5,0,7);ctx.fill();
+ ctx.beginPath();ctx.ellipse(-24,-2-Math.sin(t*9)*4,11,4.5,.5,0,7);ctx.fill();
+ ctx.strokeStyle="#123c5e";ctx.lineWidth=7;ctx.lineCap="round";
+ ctx.beginPath();ctx.moveTo(-4,4);ctx.lineTo(-18,9+Math.sin(t*9)*3);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(-4,-3);ctx.lineTo(-18,-4-Math.sin(t*9)*3);ctx.stroke();
+ ctx.fillStyle="#ff8c42";ctx.beginPath();ctx.ellipse(2,0,17,10,0,0,7);ctx.fill(); // suit
+ ctx.fillStyle="#c0c8d4";ctx.beginPath();ctx.ellipse(-1,-9,13,5.5,0,0,7);ctx.fill(); // tank
+ ctx.strokeStyle="#e56b2d";ctx.lineWidth=6;
+ ctx.beginPath();ctx.moveTo(10,4);ctx.lineTo(20,11+Math.sin(t*7)*3);ctx.stroke(); // arm
+ ctx.fillStyle="#f2c29b";ctx.beginPath();ctx.arc(19,-3,9,0,7);ctx.fill(); // head
+ ctx.fillStyle="#173f5f";ctx.beginPath();ctx.ellipse(22,-5,8,5.5,0,0,7);ctx.fill(); // mask
+ ctx.fillStyle="#9be7ff";ctx.beginPath();ctx.ellipse(24,-5,5,3.6,0,0,7);ctx.fill();
+ ctx.strokeStyle="#333";ctx.lineWidth=2.5;
+ ctx.beginPath();ctx.moveTo(16,3);ctx.quadraticCurveTo(8,-8,2,-10);ctx.stroke(); // hose
+ ctx.restore();
+}
+function drawMap(){ // fog-of-war minimap: only explored cells are drawn
+ const W=mapCv.width,H=mapCv.height;mctx.fillStyle="#03222e";mctx.fillRect(0,0,W,H);
+ if(!maze)return;
+ const cell=Math.min((W-16)/maze.cols,(H-16)/maze.rows);
+ const ox=(W-cell*maze.cols)/2,oy=(H-cell*maze.rows)/2;
+ for(const c of maze.cells){
+  if(!maze.explored.has(c.y*maze.cols+c.x))continue;
+  const x=ox+c.x*cell,y=oy+c.y*cell;
+  mctx.fillStyle="#e8cf96";mctx.fillRect(x,y,cell,cell);
+  mctx.strokeStyle="#ff7a66";mctx.lineWidth=Math.max(2,cell*.22);mctx.lineCap="round";
+  const seg=(a,b,d,e)=>{mctx.beginPath();mctx.moveTo(a,b);mctx.lineTo(d,e);mctx.stroke()};
+  if(c.w[0])seg(x,y,x+cell,y);if(c.w[3])seg(x,y,x,y+cell);
+  if(c.y===maze.rows-1&&c.w[2])seg(x,y+cell,x+cell,y+cell);
+  if(c.x===maze.cols-1&&c.w[1])seg(x+cell,y,x+cell,y+cell)}
+ const dot=(x,y,r,col)=>{mctx.fillStyle=col;mctx.beginPath();
+  mctx.arc(ox+(x+.5)*cell,oy+(y+.5)*cell,r,0,7);mctx.fill()};
+ for(const v of maze.vents)if(maze.explored.has(v.y*maze.cols+v.x))dot(v.x,v.y,4,"#35d5e8");
+ for(const p of maze.pearls)if(!p.taken&&maze.explored.has(p.y*maze.cols+p.x))dot(p.x,p.y,3.5,"#ffffff");
+ if(maze.explored.has(maze.exit.y*maze.cols+maze.exit.x)){
+  const x=ox+(maze.exit.x+.5)*cell,y=oy+(maze.exit.y+.5)*cell;
+  mctx.fillStyle="#ffd166";mctx.save();mctx.translate(x,y);mctx.rotate(Math.PI/4);
+  mctx.fillRect(-5,-5,10,10);mctx.restore()}
+ dot(player.cx,player.cy,5,"#ff8c42");
+ mctx.strokeStyle="#fff";mctx.lineWidth=2;mctx.beginPath();
+ mctx.arc(ox+(player.cx+.5)*cell,oy+(player.cy+.5)*cell,5,0,7);mctx.stroke();
+}
+function loop(now){
+ requestAnimationFrame(loop);
+ const dt=Math.min(.05,(now-last)/1000||0);last=now;
+ if(state==="play"&&maze){
+  elapsed+=dt;oxygen-=dt;if(msgT>0)msgT-=dt;
+  if(oxygen<=0){oxygen=0;updateHUD();lose()}
+  if(player.moving){ // smooth swim between cells
+   const sp=5.2*dt,dx=player.tx-player.px,dy=player.ty-player.py,d=Math.hypot(dx,dy);
+   if(d<=sp){player.px=player.tx;player.py=player.ty;arrive();
+    if(state==="play"&&path.length){const n=path.shift();
+     if(!tryStep(n.x-player.cx,n.y-player.cy))path=[]}}
+   else{player.px+=dx/d*sp;player.py+=dy/d*sp}
+  }else{
+   let dx=0,dy=0;
+   if(keys["arrowleft"]||keys["a"])dx=-1;else if(keys["arrowright"]||keys["d"])dx=1;
+   else if(keys["arrowup"]||keys["w"])dy=-1;else if(keys["arrowdown"]||keys["s"])dy=1;
+   if(dx||dy){path=[];tryStep(dx,dy)}
+   else if(path.length){const n=path.shift();if(!tryStep(n.x-player.cx,n.y-player.cy))path=[]}
+  }
+  updateHUD();
+ }
+ draw(now);
+}
+// Boot: build level 1 behind the title screen so the reef is visible at once.
+maze=genMaze(LEVELS[0]);
+player={cx:maze.start.x,cy:maze.start.y,px:maze.start.x,py:maze.start.y,tx:maze.start.x,ty:maze.start.y,face:1,moving:false};
+oxygen=LEVELS[0].oxygen;reveal();updateHUD();titleScreen();
+requestAnimationFrame(loop);
+</script></body></html>
